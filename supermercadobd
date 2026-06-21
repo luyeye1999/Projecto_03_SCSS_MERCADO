@@ -1,0 +1,192 @@
+
+--  Base de Dados: supermecadobd
+CREATE DATABASE IF NOT EXISTS supermercadobd
+    CHARACTER SET utf8mb4
+    COLLATE utf8mb4_unicode_ci;
+
+USE supermercadobd;
+
+-- -----------------------------------------------------------
+-- TABELA: NivelUsuario
+-- Tabela de referência para níveis de acesso ao sistema
+-- 1=Administrador, 2=Gestor, 3=Operador
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS NivelUsuario (
+    id        TINYINT      NOT NULL PRIMARY KEY
+                           COMMENT 'Identificador único do nível',
+    nome      VARCHAR(30)  NOT NULL
+                           COMMENT 'Designação do nível de acesso',
+    descricao VARCHAR(100) NULL
+                           COMMENT 'Descrição das permissões associadas'
+) COMMENT = 'Níveis de acesso dos utilizadores do sistema';
+
+INSERT IGNORE INTO NivelUsuario (id, nome, descricao) VALUES
+(1, 'Administrador', 'Acesso total ao sistema: utilizadores, cadastros, stock e relatórios'),
+(2, 'Gestor',        'Acesso a produtos, stock, cadastros e relatórios'),
+(3, 'Operador',      'Registo de movimentações de stock apenas');
+
+-- -----------------------------------------------------------
+-- TABELA: Usuario
+-- Utilizadores autenticados com senha SHA-256 + salt
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Usuario (
+    id           INT          NOT NULL AUTO_INCREMENT PRIMARY KEY
+                              COMMENT 'Identificador único do utilizador',
+    nomeCompleto VARCHAR(120) NOT NULL
+                              COMMENT 'Nome e apelido completo',
+    username     VARCHAR(50)  NOT NULL UNIQUE
+                              COMMENT 'Nome de utilizador para login (único)',
+    senhaHash    VARCHAR(64)  NOT NULL
+                              COMMENT 'Hash SHA-256 da senha concatenada com salt',
+    salt         VARCHAR(64)  NOT NULL
+                              COMMENT 'Valor aleatório para protecção do hash',
+    nivel        TINYINT      NOT NULL DEFAULT 3
+                              COMMENT 'Nível de acesso (FK → NivelUsuario)',
+    ativo        TINYINT(1)   NOT NULL DEFAULT 1
+                              COMMENT '1=activo, 0=desactivado',
+    dataCriacao  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+                              COMMENT 'Data e hora de criação da conta',
+    ultimoLogin  DATETIME     NULL
+                              COMMENT 'Data e hora do último login com sucesso',
+    CONSTRAINT fk_usuario_nivel
+        FOREIGN KEY (nivel) REFERENCES NivelUsuario(id)
+        ON UPDATE CASCADE
+) COMMENT = 'Utilizadores do sistema com autenticação segura SHA-256';
+
+-- -----------------------------------------------------------
+-- TABELA: Categoria
+-- Agrupa produtos por família/tipo
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Categoria (
+    id        INT          NOT NULL AUTO_INCREMENT PRIMARY KEY
+                           COMMENT 'Identificador único da categoria',
+    nome      VARCHAR(80)  NOT NULL
+                           COMMENT 'Designação da categoria',
+    descricao VARCHAR(255) NULL
+                           COMMENT 'Descrição opcional da categoria',
+    ativo     TINYINT(1)   NOT NULL DEFAULT 1
+                           COMMENT '1=activa, 0=desactivada (eliminação lógica)'
+) COMMENT = 'Categorias de produtos do supermercado';
+
+-- -----------------------------------------------------------
+-- TABELA: Fornecedor
+-- Entidades que fornecem produtos ao supermercado
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Fornecedor (
+    id        INT          NOT NULL AUTO_INCREMENT PRIMARY KEY
+                           COMMENT 'Identificador único do fornecedor',
+    nome      VARCHAR(120) NOT NULL
+                           COMMENT 'Nome ou razão social',
+    nif       VARCHAR(20)  NULL
+                           COMMENT 'Número de Identificação Fiscal',
+    telefone  VARCHAR(30)  NULL
+                           COMMENT 'Contacto telefónico',
+    email     VARCHAR(100) NULL
+                           COMMENT 'Endereço de correio electrónico',
+    endereco  VARCHAR(255) NULL
+                           COMMENT 'Morada completa',
+    ativo     TINYINT(1)   NOT NULL DEFAULT 1
+                           COMMENT '1=activo, 0=desactivado (eliminação lógica)'
+) COMMENT = 'Fornecedores de produtos do supermercado';
+
+-- -----------------------------------------------------------
+-- TABELA: Produto
+-- Entidade central do sistema com preços e parâmetros de stock
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Produto (
+    id           INT           NOT NULL AUTO_INCREMENT PRIMARY KEY
+                               COMMENT 'Identificador único do produto',
+    codigoBarras VARCHAR(30)   NULL
+                               COMMENT 'Código EAN-13, UPC ou interno',
+    nome         VARCHAR(120)  NOT NULL
+                               COMMENT 'Designação comercial do produto',
+    categoriaId  INT           NOT NULL
+                               COMMENT 'Categoria do produto (FK → Categoria)',
+    precoCusto   DECIMAL(12,2) NOT NULL DEFAULT 0.00
+                               COMMENT 'Preço de aquisição em Kz',
+    precoVenda   DECIMAL(12,2) NOT NULL DEFAULT 0.00
+                               COMMENT 'Preço de venda ao público em Kz',
+    stockMinimo  INT           NOT NULL DEFAULT 5
+                               COMMENT 'Quantidade mínima que desencadeia alerta',
+    ativo        TINYINT(1)    NOT NULL DEFAULT 1
+                               COMMENT '1=activo, 0=desactivado (eliminação lógica)',
+    CONSTRAINT fk_produto_categoria
+        FOREIGN KEY (categoriaId) REFERENCES Categoria(id)
+        ON UPDATE CASCADE
+) COMMENT = 'Produtos do supermercado com preços e parâmetros de stock';
+
+-- -----------------------------------------------------------
+-- TABELA: Stock
+-- Com Produto — armazena quantidade actual
+-- Actualizada automaticamente a cada Movimentação (via BLL)
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Stock (
+    id                     INT      NOT NULL AUTO_INCREMENT PRIMARY KEY
+                                    COMMENT 'Identificador único do registo de stock',
+    produtoId              INT      NOT NULL UNIQUE
+                                    COMMENT 'Produto ao qual pertence (FK, único)',
+    quantidadeActual       INT      NOT NULL DEFAULT 0
+                                    COMMENT 'Quantidade actual em armazém/prateleira',
+    dataUltimaActualizacao DATETIME NOT NULL
+                                    DEFAULT CURRENT_TIMESTAMP
+                                    ON UPDATE CURRENT_TIMESTAMP
+                                    COMMENT 'Data/hora da última alteração de stock',
+    CONSTRAINT fk_stock_produto
+        FOREIGN KEY (produtoId) REFERENCES Produto(id)
+        ON UPDATE CASCADE
+) COMMENT = 'Stock actual por produto — composição 1:1 com Produto';
+
+-- -----------------------------------------------------------
+-- TABELA: Movimentacao
+-- Cada registo actualiza Stock automaticamente (via BLL/DAL)
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS Movimentacao (
+    id               INT            NOT NULL AUTO_INCREMENT PRIMARY KEY
+                                    COMMENT 'Identificador único da movimentação',
+    produtoId        INT            NOT NULL
+                                    COMMENT 'Produto envolvido (FK → Produto)',
+    fornecedorId     INT            NULL
+                                    COMMENT 'Fornecedor da entrada (NULL para saídas)',
+    tipoMovimentacao ENUM('Entrada','Saida') NOT NULL
+                                    COMMENT 'Tipo: Entrada (compra) ou Saida (venda)',
+    quantidade       INT            NOT NULL
+                                    COMMENT 'Número de unidades movimentadas (> 0)',
+    precoUnitario    DECIMAL(12,2)  NOT NULL DEFAULT 0.00
+                                    COMMENT 'Preço por unidade no momento da movimentação',
+    numeroFactura    VARCHAR(30)    NULL
+                                    COMMENT 'Número da factura (entradas)',
+    observacoes      VARCHAR(255)   NULL
+                                    COMMENT 'Notas adicionais',
+    dataMovimentacao DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                    COMMENT 'Data e hora da movimentação',
+    CONSTRAINT fk_mov_produto
+        FOREIGN KEY (produtoId)    REFERENCES Produto(id)   ON UPDATE CASCADE,
+    CONSTRAINT fk_mov_fornecedor
+        FOREIGN KEY (fornecedorId) REFERENCES Fornecedor(id) ON UPDATE CASCADE
+) COMMENT = 'Histórico imutável de todas as movimentações de stock';
+
+-- -----------------------------------------------------------
+-- ÍNDICES ADICIONAIS para otimização de pesquisas frequentes
+-- -----------------------------------------------------------
+CREATE INDEX IF NOT EXISTS idx_produto_nome
+    ON Produto (nome);
+
+CREATE INDEX IF NOT EXISTS idx_produto_codigo
+    ON Produto (codigoBarras);
+
+CREATE INDEX IF NOT EXISTS idx_mov_produto_data
+    ON Movimentacao (produtoId, dataMovimentacao);
+
+CREATE INDEX IF NOT EXISTS idx_mov_data
+    ON Movimentacao (dataMovimentacao);
+
+-- =============================================================
+-- -- Verificação de Nível de Usuário
+-- =============================================================
+SELECT 'NivelUsuario' AS Tabela, COUNT(*) AS Registos FROM NivelUsuario
+UNION ALL SELECT 'Categoria',    COUNT(*) FROM Categoria
+UNION ALL SELECT 'Fornecedor',   COUNT(*) FROM Fornecedor
+UNION ALL SELECT 'Produto',      COUNT(*) FROM Produto
+UNION ALL SELECT 'Stock',        COUNT(*) FROM Stock
+UNION ALL SELECT 'Movimentacao', COUNT(*) FROM Movimentacao
+UNION ALL SELECT 'Usuario',      COUNT(*) FROM Usuario;
